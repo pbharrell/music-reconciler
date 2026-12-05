@@ -1,3 +1,4 @@
+#!/usr/bin/env -S uv run --script
 # /// script
 # dependencies = [
 #   "argparse",
@@ -8,6 +9,9 @@
 # ///
 
 import argparse
+import os
+import sys
+from csv import DictReader, DictWriter
 from filecmp import cmp
 from pathlib import Path
 from shutil import copy
@@ -203,6 +207,22 @@ def prompt_for_update(path: Path, update: TinyTag, options: list[TinyTag]):
     write_new_files(path, update_list)
 
 
+def find_track(
+    name: str, artist: str, album: str, files: list[TinyTag]
+) -> Optional[TinyTag]:
+    for file in files:
+        if (
+            replace_non_ascii(name.lower()) == replace_non_ascii(file.title.lower())
+            and replace_non_ascii(artist.lower())
+            == replace_non_ascii(file.artist.lower())
+            and replace_non_ascii(album.lower())
+            == replace_non_ascii(file.album.lower())
+        ):
+            return file
+
+    return None
+
+
 def deduplicate(path: Path):
     files = get_all_music_metadata(path)
     dupes = get_all_duplicates(files)
@@ -223,6 +243,45 @@ def update(path: Path, update_file: Path):
         prompt_for_update(path, update, options)
 
 
+def get_playlist_files(path: Path, playlist_file: Path) -> list[TinyTag]:
+    files = get_all_music_metadata(path)
+    tracks = []
+    with open(playlist_file, newline="", encoding="utf-8-sig") as playlist_csv:
+        reader = DictReader(playlist_csv)
+        for row in reader:
+            track = find_track(
+                row["Track name"], row["Artist name"], row["Album"], files
+            )
+            if track is None:
+                print(
+                    f"Unable to find matching track for {row['Track name']} by {row['Artist name']}"
+                )
+                continue
+
+            tracks.append(track)
+    return tracks
+
+
+def write_playlist_file(
+    path: Path, out_file: Path, out_name: str, music_files: list[TinyTag]
+):
+    with open(out_file, "w", encoding="utf-8") as f:
+        f.write("#EXTM3U\n")
+        f.write(f"#EXTPLAYLIST:{out_name}\n")
+        for file in music_files:
+            relpath = os.path.relpath(str(file.filename), start=str(path))
+            f.write(f"#EXTINF:0,{file.artist} - {file.title}\n")
+            f.write(f"#EXTALBUM:{file.album}\n")
+            f.write(f"{relpath}\n")
+
+
+def convert_playlist(
+    path: Path, playlist_file: Path, output_file: Path, output_name: str
+):
+    music_files = get_playlist_files(path, playlist_file)
+    write_playlist_file(path, output_file, output_name, music_files)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -231,6 +290,14 @@ def main():
     parser.add_argument(
         "-u", "--update", type=str, help="Update library with the provided file."
     )
+    parser.add_argument(
+        "-c",
+        "--convert-playlist",
+        type=str,
+        help="Create playlist with relative library paths. Requires an output file.",
+    )
+    parser.add_argument("-n", "--name", type=str, help="Output name.")
+    parser.add_argument("-o", "--output-file", type=str, help="File to write to.")
     parser.add_argument(
         "-dr",
         "--dry-run",
@@ -248,6 +315,18 @@ def main():
 
     if args.update:
         update(Path(args.path), Path(args.update))
+
+    if args.convert_playlist:
+        if not args.output_file:
+            parser.print_help()
+            sys.exit(1)
+        playlist_name = args.name if args.name else args.output_file
+        convert_playlist(
+            Path(args.path),
+            Path(args.convert_playlist),
+            Path(args.output_file),
+            playlist_name,
+        )
 
 
 if __name__ == "__main__":
